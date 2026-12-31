@@ -9,34 +9,78 @@ const routes = {
   '/kasir': { title: 'Kasir', render: renderKasir },
   '/riwayat': { title: 'Riwayat Transaksi', render: renderRiwayat },
   '/menu': { title: 'Kelola Menu', render: renderMenu },
-  '/laporan': { title: 'Laporan Bulanan', render: renderLaporan },
+  '/laporan': { title: 'Laporan Keuangan', render: renderLaporan },
 };
 
 const view = document.getElementById('view');
-const sidebar = document.getElementById('sidebar');
-const sidebarBackdrop = document.getElementById('sidebar-backdrop');
 const navToggle = document.getElementById('nav-toggle');
+const phoneMenu = document.getElementById('phone-menu');
+const phoneSheet = phoneMenu?.querySelector('.phone-menu-sheet');
 
 let cleanup = null;
+let lastFocusedBeforeMenu = null;
 
-/* --------------------------------- sidebar -------------------------------- */
+/* ------------------------------- phone menu ------------------------------- */
 
-function openSidebar() {
-  sidebar.classList.add('open');
-  sidebarBackdrop.classList.add('show');
-  document.body.classList.add('nav-open');
+function focusableIn(root) {
+  return [...root.querySelectorAll('a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])')].filter(
+    (el) => el.offsetParent !== null
+  );
 }
 
-function closeSidebar() {
-  sidebar.classList.remove('open');
-  sidebarBackdrop.classList.remove('show');
-  document.body.classList.remove('nav-open');
+function openMenu() {
+  if (!phoneMenu) return;
+  lastFocusedBeforeMenu = document.activeElement;
+  phoneMenu.hidden = false;
+  requestAnimationFrame(() => phoneMenu.classList.add('open'));
+  navToggle?.setAttribute('aria-expanded', 'true');
+  document.body.classList.add('menu-open');
+  const first = focusableIn(phoneSheet)[0];
+  first?.focus({ preventScroll: true });
 }
 
-navToggle?.addEventListener('click', openSidebar);
-sidebarBackdrop?.addEventListener('click', closeSidebar);
-sidebar.querySelectorAll('.nav-item, .brand').forEach((link) => {
-  link.addEventListener('click', closeSidebar);
+function closeMenu({ restoreFocus = false } = {}) {
+  if (!phoneMenu || phoneMenu.hidden) return;
+  phoneMenu.classList.remove('open');
+  navToggle?.setAttribute('aria-expanded', 'false');
+  document.body.classList.remove('menu-open');
+  const finish = () => {
+    if (!phoneMenu.classList.contains('open')) phoneMenu.hidden = true;
+  };
+  window.setTimeout(finish, 350);
+  if (restoreFocus && lastFocusedBeforeMenu instanceof HTMLElement) {
+    lastFocusedBeforeMenu.focus({ preventScroll: true });
+  }
+}
+
+navToggle?.addEventListener('click', () => {
+  if (phoneMenu?.hidden) openMenu();
+  else closeMenu({ restoreFocus: true });
+});
+
+phoneMenu?.addEventListener('click', (event) => {
+  if (event.target.closest('[data-menu-close]')) closeMenu({ restoreFocus: true });
+});
+
+document.addEventListener('keydown', (event) => {
+  if (phoneMenu?.hidden) return;
+  if (event.key === 'Escape') {
+    closeMenu({ restoreFocus: true });
+    return;
+  }
+  if (event.key === 'Tab' && phoneSheet) {
+    const items = focusableIn(phoneSheet);
+    if (items.length === 0) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (event.shiftKey && (document.activeElement === first || !phoneSheet.contains(document.activeElement))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
 });
 
 /* ---------------------------------- topbar -------------------------------- */
@@ -45,6 +89,15 @@ const topbarDate = document.getElementById('topbar-date');
 if (topbarDate) topbarDate.textContent = formatDateShort(localDateString());
 
 /* ---------------------------------- router -------------------------------- */
+
+function markActive(path) {
+  document.querySelectorAll('[data-route]').forEach((link) => {
+    const active = link.dataset.route === path;
+    link.classList.toggle('active', active);
+    if (active) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  });
+}
 
 function handleRoute() {
   const raw = location.hash.replace(/^#/, '') || '/kasir';
@@ -64,14 +117,8 @@ function handleRoute() {
   }
 
   closeModal();
-  closeSidebar();
-
-  document.querySelectorAll('.nav-item').forEach((link) => {
-    const active = link.dataset.route === path;
-    link.classList.toggle('active', active);
-    if (active) link.setAttribute('aria-current', 'page');
-    else link.removeAttribute('aria-current');
-  });
+  closeMenu();
+  markActive(path);
 
   document.title = `${routes[path].title} • paylo`;
   window.scrollTo(0, 0);
@@ -80,9 +127,5 @@ function handleRoute() {
 }
 
 window.addEventListener('hashchange', handleRoute);
-
-document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') closeSidebar();
-});
 
 handleRoute();

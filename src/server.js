@@ -5,6 +5,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { pool, initDatabase, withTransaction } from './db.js';
+import { renderMonthlyReportPdf } from './report-pdf.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -368,6 +369,14 @@ app.post('/api/transactions', async (req, res) => {
     throw httpError(400, 'Metode pembayaran tidak valid.');
   }
 
+  let requestId = null;
+  if (body.request_id !== undefined && body.request_id !== null) {
+    if (typeof body.request_id !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(body.request_id)) {
+      throw httpError(400, 'ID permintaan pesanan tidak valid.');
+    }
+    requestId = body.request_id;
+  }
+
   const menuIds = [...quantityByMenu.keys()];
   let cashReceived = null;
   if (paymentMethod === 'Tunai') {
@@ -415,6 +424,16 @@ app.post('/api/transactions', async (req, res) => {
     // Serialisasi pembuatan nomor invoice harian.
     await client.query('SELECT pg_advisory_xact_lock($1)', [20261230]);
 
+    // Idempotensi: satu pesanan yang dikirim ulang (klik ganda, retry jaringan,
+    // atau event ganda) selalu menghasilkan satu transaksi saja.
+    if (requestId) {
+      const { rows: existingRows } = await client.query(
+        `${TRANSACTION_SELECT} WHERE t.request_id = $1 GROUP BY t.id LIMIT 1`,
+        [requestId]
+      );
+      if (existingRows.length > 0) return existingRows[0];
+    }
+
     const { rows: clock } = await client.query(
       `SELECT to_char(LOCALTIMESTAMP, 'YYYYMMDD') AS ymd`
     );
@@ -427,11 +446,11 @@ app.post('/api/transactions', async (req, res) => {
     const invoice = `${prefix}${String(seqRows[0].last_seq + 1).padStart(4, '0')}`;
 
     const { rows: inserted } = await client.query(
-      `INSERT INTO transactions (invoice, payment_method, total, cash_received, change, item_count)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO transactions (invoice, payment_method, total, cash_received, change, item_count, request_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING id, invoice, to_char(created_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS created_at,
                  payment_method, total, cash_received, change, item_count`,
-      [invoice, paymentMethod, total, cashReceived, change, itemCount]
+      [invoice, paymentMethod, total, cashReceived, change, itemCount, requestId]
     );
     const transaction = inserted[0];
 
@@ -449,22 +468,75 @@ app.post('/api/transactions', async (req, res) => {
   res.status(201).json({ transaction: result });
 });
 
-/* ---------- Laporan bulanan ---------- */
+/* ---------- Laporan keuangan (bulanan & mingguan) ---------- */
 
-app.get('/api/reports/monthly', async (req, res) => {
-  const month = req.query.month ? String(req.query.month) : localToday().slice(0, 7);
-  if (!isValidMonth(month)) throw httpError(400, 'Format bulan tidak valid (gunakan YYYY-MM).');
+const MONTH_NAMES = [
+  'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
+];
 
-  const [yearStr, monthStr] = month.split('-');
-  const year = Number(yearStr);
-  const monthNumber = Number(monthStr);
-  const start = `${month}-01 00:00:00`;
-  const nextMonthNumber = monthNumber === 12 ? 1 : monthNumber + 1;
-  const nextYear = monthNumber === 12 ? year + 1 : year;
-  const end = `${nextYear}-${pad2(nextMonthNumber)}-01 00:00:00`;
-  const daysInMonth = new Date(year, monthNumber, 0).getDate();
+function parseDateUTC(dateString) {
+  const [year, month, day] = dateString.split('-').map(Number);
+  return new Date(Date.UTC(year, month - 1, day));
+}
 
-  const [totalsResult, paymentResult, dailyResult, topMenusResult, transactions] = await Promise.all([
+function formatDateUTC(date) {
+  return `${date.getUTCFullYear()}-${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())}`;
+}
+
+/** Geser tanggal YYYY-MM-DD sebanyak `amount` hari (boleh negatif). */
+function addDays(dateString, amount) {
+  const date = parseDateUTC(dateString);
+  date.setUTCDate(date.getUTCDate() + amount);
+  return formatDateUTC(date);
+}
+
+/** Hari Senin pada minggu yang memuat tanggal tersebut (minggu = Senin–Minggu). */
+function mondayOf(dateString) {
+  const date = parseDateUTC(dateString);
+  const offset = (date.getUTCDay() + 6) % 7;
+  date.setUTCDate(date.getUTCDate() - offset);
+  return formatDateUTC(date);
+}
+
+function normalizeTotals(row) {
+  const revenue = row?.revenue || 0;
+  const transactions = row?.transactions || 0;
+  return {
+    revenue,
+    transactions,
+    items_sold: row?.items_sold || 0,
+    avg: transactions > 0 ? Math.round(revenue / transactions) : 0,
+  };
+}
+
+/** Perubahan persentase dibanding periode sebelumnya. */
+function computeChange(current, previous) {
+  if (previous === 0) {
+    return current === 0 ? { pct: 0, direction: 'flat' } : { pct: null, direction: 'new' };
+  }
+  const pct = Math.round(((current - previous) / previous) * 1000) / 10;
+  return { pct, direction: pct > 0 ? 'up' : pct < 0 ? 'down' : 'flat' };
+}
+
+async function buildReport({ startDate, days, previousStartDate, period }) {
+  const endDateExclusive = addDays(startDate, days);
+  const start = `${startDate} 00:00:00`;
+  const end = `${endDateExclusive} 00:00:00`;
+  const prevStartDate = previousStartDate ?? addDays(startDate, -days);
+  const prevStart = `${prevStartDate} 00:00:00`;
+  const prevEnd = start;
+
+  const [
+    totalsResult,
+    prevTotalsResult,
+    paymentResult,
+    dailyResult,
+    dailyPaymentResult,
+    dailyMenuResult,
+    topMenusResult,
+    transactions,
+  ] = await Promise.all([
     pool.query(
       `SELECT
          COALESCE(SUM(total), 0)::int AS revenue,
@@ -473,6 +545,15 @@ app.get('/api/reports/monthly', async (req, res) => {
        FROM transactions
        WHERE created_at >= $1::timestamp AND created_at < $2::timestamp`,
       [start, end]
+    ),
+    pool.query(
+      `SELECT
+         COALESCE(SUM(total), 0)::int AS revenue,
+         COUNT(*)::int AS transactions,
+         COALESCE(SUM(item_count), 0)::int AS items_sold
+       FROM transactions
+       WHERE created_at >= $1::timestamp AND created_at < $2::timestamp`,
+      [prevStart, prevEnd]
     ),
     pool.query(
       `SELECT payment_method AS method, COUNT(*)::int AS transactions, COALESCE(SUM(total), 0)::int AS revenue
@@ -484,10 +565,34 @@ app.get('/api/reports/monthly', async (req, res) => {
     pool.query(
       `SELECT to_char(created_at::date, 'YYYY-MM-DD') AS date,
               COALESCE(SUM(total), 0)::int AS revenue,
-              COUNT(*)::int AS transactions
+              COUNT(*)::int AS transactions,
+              COALESCE(SUM(item_count), 0)::int AS items_sold
        FROM transactions
        WHERE created_at >= $1::timestamp AND created_at < $2::timestamp
        GROUP BY 1`,
+      [start, end]
+    ),
+    pool.query(
+      `SELECT to_char(created_at::date, 'YYYY-MM-DD') AS date,
+              payment_method AS method,
+              COUNT(*)::int AS transactions,
+              COALESCE(SUM(total), 0)::int AS revenue
+       FROM transactions
+       WHERE created_at >= $1::timestamp AND created_at < $2::timestamp
+       GROUP BY 1, 2`,
+      [start, end]
+    ),
+    pool.query(
+      `SELECT to_char(t.created_at::date, 'YYYY-MM-DD') AS date,
+              ti.menu_name AS name,
+              ti.category,
+              SUM(ti.quantity)::int AS quantity,
+              SUM(ti.subtotal)::int AS revenue
+       FROM transaction_items ti
+       JOIN transactions t ON t.id = ti.transaction_id
+       WHERE t.created_at >= $1::timestamp AND t.created_at < $2::timestamp
+       GROUP BY 1, ti.menu_name, ti.category
+       ORDER BY 1, quantity DESC, revenue DESC, name ASC`,
       [start, end]
     ),
     pool.query(
@@ -505,12 +610,13 @@ app.get('/api/reports/monthly', async (req, res) => {
     getTransactionsBetween(start, end, 1000),
   ]);
 
-  const totalsRaw = totalsResult.rows[0];
-  const totals = {
-    revenue: totalsRaw.revenue,
-    transactions: totalsRaw.transactions,
-    items_sold: totalsRaw.items_sold,
-    avg: totalsRaw.transactions > 0 ? Math.round(totalsRaw.revenue / totalsRaw.transactions) : 0,
+  const totals = normalizeTotals(totalsResult.rows[0]);
+  const previousTotals = normalizeTotals(prevTotalsResult.rows[0]);
+  const changes = {
+    revenue: computeChange(totals.revenue, previousTotals.revenue),
+    transactions: computeChange(totals.transactions, previousTotals.transactions),
+    avg: computeChange(totals.avg, previousTotals.avg),
+    items_sold: computeChange(totals.items_sold, previousTotals.items_sold),
   };
 
   const paymentMap = new Map(paymentResult.rows.map((row) => [row.method, row]));
@@ -527,25 +633,139 @@ app.get('/api/reports/monthly', async (req, res) => {
   });
 
   const dailyMap = new Map(dailyResult.rows.map((row) => [row.date, row]));
-  const daily = Array.from({ length: daysInMonth }, (_, index) => {
-    const date = `${month}-${pad2(index + 1)}`;
+
+  const dailyPaymentsByDate = new Map();
+  for (const row of dailyPaymentResult.rows) {
+    if (!dailyPaymentsByDate.has(row.date)) dailyPaymentsByDate.set(row.date, new Map());
+    dailyPaymentsByDate.get(row.date).set(row.method, row);
+  }
+
+  const dailyMenusByDate = new Map();
+  for (const row of dailyMenuResult.rows) {
+    if (!dailyMenusByDate.has(row.date)) dailyMenusByDate.set(row.date, []);
+    dailyMenusByDate.get(row.date).push({
+      name: row.name,
+      category: row.category,
+      quantity: row.quantity,
+      revenue: row.revenue,
+    });
+  }
+
+  const daily = Array.from({ length: days }, (_, index) => {
+    const date = addDays(startDate, index);
     const row = dailyMap.get(date);
+    const revenue = row ? row.revenue : 0;
+
+    const paymentMapForDay = dailyPaymentsByDate.get(date) || new Map();
+    const byPaymentForDay = PAYMENT_METHODS.map((method) => {
+      const paymentRow = paymentMapForDay.get(method);
+      const methodRevenue = paymentRow ? paymentRow.revenue : 0;
+      return {
+        method,
+        transactions: paymentRow ? paymentRow.transactions : 0,
+        revenue: methodRevenue,
+        percentage: revenue > 0 ? Math.round((methodRevenue / revenue) * 1000) / 10 : 0,
+      };
+    });
+
     return {
       date,
-      day: index + 1,
-      revenue: row ? row.revenue : 0,
+      day: Number(date.slice(8, 10)),
+      revenue,
       transactions: row ? row.transactions : 0,
+      items_sold: row ? row.items_sold : 0,
+      top_menus: (dailyMenusByDate.get(date) || []).slice(0, 5),
+      by_payment: byPaymentForDay,
     };
   });
 
-  res.json({
-    month,
+  return {
+    period: {
+      ...period,
+      start: startDate,
+      end: addDays(startDate, days - 1),
+    },
+    previous_period: {
+      start: prevStartDate,
+      end: addDays(startDate, -1),
+    },
     totals,
+    previous_totals: previousTotals,
+    changes,
     daily,
     by_payment: byPayment,
     top_menus: topMenusResult.rows,
     transactions,
+  };
+}
+
+function parseReportMonth(req) {
+  const month = req.query.month ? String(req.query.month) : localToday().slice(0, 7);
+  if (!isValidMonth(month)) throw httpError(400, 'Format bulan tidak valid (gunakan YYYY-MM).');
+  const [yearStr, monthStr] = month.split('-');
+  const year = Number(yearStr);
+  const monthNumber = Number(monthStr);
+  return {
+    month,
+    year,
+    monthNumber,
+    label: `${MONTH_NAMES[monthNumber - 1]} ${year}`,
+    daysInMonth: new Date(year, monthNumber, 0).getDate(),
+  };
+}
+
+async function monthlyReportFor(monthInfo) {
+  const { month, monthNumber, label, daysInMonth } = monthInfo;
+  const previousYearForPrev = monthNumber === 1 ? monthInfo.year - 1 : monthInfo.year;
+  const prevMonthNumber = monthNumber === 1 ? 12 : monthNumber - 1;
+
+  const report = await buildReport({
+    startDate: `${month}-01`,
+    days: daysInMonth,
+    previousStartDate: `${previousYearForPrev}-${pad2(prevMonthNumber)}-01`,
+    period: { type: 'monthly', month, label },
   });
+  const previousMonthName = MONTH_NAMES[prevMonthNumber - 1];
+  return {
+    ...report,
+    month,
+    label,
+    previous_period: {
+      ...report.previous_period,
+      label: `${previousMonthName} ${previousYearForPrev}`,
+      short_label: `${previousMonthName.slice(0, 3)} ${previousYearForPrev}`,
+    },
+  };
+}
+
+app.get('/api/reports/monthly', async (req, res) => {
+  const report = await monthlyReportFor(parseReportMonth(req));
+  res.json(report);
+});
+
+app.get('/api/reports/monthly/pdf', async (req, res) => {
+  const monthInfo = parseReportMonth(req);
+  const report = await monthlyReportFor(monthInfo);
+  const pdf = await renderMonthlyReportPdf(report);
+  const filename = `laporan-paylo-${monthInfo.month}.pdf`;
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.setHeader('Content-Length', pdf.length);
+  res.setHeader('Cache-Control', 'no-store');
+  res.end(pdf);
+});
+
+app.get('/api/reports/weekly', async (req, res) => {
+  const date = req.query.date ? String(req.query.date) : localToday();
+  if (!isValidDate(date)) throw httpError(400, 'Format tanggal tidak valid (gunakan YYYY-MM-DD).');
+
+  const startDate = mondayOf(date);
+  const report = await buildReport({
+    startDate,
+    days: 7,
+    period: { type: 'weekly' },
+  });
+  res.json(report);
 });
 
 /* ------------------------------ Static & errors ----------------------------- */

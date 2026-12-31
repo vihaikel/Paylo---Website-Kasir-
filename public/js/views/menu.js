@@ -44,9 +44,9 @@ export function renderMenu(container) {
   function renderError(message) {
     container.innerHTML = `
       <div class="page-head">
-        <div>
-          <p class="eyebrow">Kelola Menu</p>
-          <h1>Daftar Menu</h1>
+        <div class="page-title">
+          <p class="kicker">Kelola Menu</p>
+          <h1>Daftar <span class="hl">Menu</span></h1>
         </div>
       </div>
       <div class="card">
@@ -65,12 +65,14 @@ export function renderMenu(container) {
   function renderShell() {
     container.innerHTML = `
       <div class="page-head">
-        <div>
-          <p class="eyebrow">Kelola Menu</p>
-          <h1>Daftar Menu</h1>
+        <div class="page-title">
+          <p class="kicker">Kelola Menu</p>
+          <h1>Daftar <span class="hl">Menu</span></h1>
           <p class="page-sub">Atur menu makanan &amp; minuman yang tampil di halaman kasir.</p>
         </div>
-        <button class="btn btn-primary" type="button" id="add-menu-btn">${icon('plus', 17)} Tambah Menu</button>
+        <div class="page-actions">
+          <button class="btn btn-primary" type="button" id="add-menu-btn">${icon('plus', 17)} Tambah Menu</button>
+        </div>
       </div>
 
       <div class="summary-chips" id="menu-stats"></div>
@@ -174,7 +176,7 @@ export function renderMenu(container) {
         const isFood = menu.category === 'Makanan';
         return `
           <tr>
-            <td>
+            <td data-label="Menu">
               <div class="menu-cell">
                 <span class="menu-thumb sm ${isFood ? 'food' : 'drink'}">
                   ${icon(categoryIcon(menu.category), 18)}
@@ -186,13 +188,13 @@ export function renderMenu(container) {
                 </div>
               </div>
             </td>
-            <td>
-              <span class="badge ${isFood ? 'badge-food' : 'badge-drink'}">
+            <td data-label="Kategori">
+              <span class="badge badge-category">
                 ${icon(categoryIcon(menu.category), 13)}${menu.category}
               </span>
             </td>
-            <td class="text-right"><b class="num">${rupiah(menu.price)}</b></td>
-            <td>
+            <td class="text-right" data-label="Harga"><b class="num">${rupiah(menu.price)}</b></td>
+            <td data-label="Status">
               <button type="button" class="switch ${menu.is_available ? 'on' : ''}" role="switch"
                 aria-checked="${menu.is_available}" data-toggle="${menu.id}"
                 aria-label="Ubah ketersediaan ${escapeHtml(menu.name)}" ${state.toggling.has(menu.id) ? 'disabled' : ''}>
@@ -200,7 +202,7 @@ export function renderMenu(container) {
                 <span class="switch-label">${menu.is_available ? 'Tersedia' : 'Habis'}</span>
               </button>
             </td>
-            <td class="text-right">
+            <td class="text-right" data-label="Aksi">
               <div class="row-actions">
                 <button class="icon-btn" type="button" data-edit="${menu.id}"
                   aria-label="Edit ${escapeHtml(menu.name)}" title="Edit menu">${icon('edit', 16)}</button>
@@ -214,7 +216,7 @@ export function renderMenu(container) {
 
     wrapper.innerHTML = `
       <div class="table-wrap">
-        <table class="data-table">
+        <table class="data-table data-table-stack">
           <thead>
             <tr>
               <th>Menu</th>
@@ -272,7 +274,8 @@ export function renderMenu(container) {
 
           <div class="field">
             <span class="field-label">Kategori</span>
-            <div class="segmented" id="category-seg" role="group" aria-label="Pilih kategori menu">
+            <div class="segmented" id="category-seg" role="group" aria-label="Pilih kategori menu" data-index="${selectedCategory === 'Minuman' ? 1 : 0}">
+              <span class="seg-indicator" aria-hidden="true"></span>
               <button type="button" class="seg-btn ${selectedCategory === 'Makanan' ? 'active' : ''}" data-cat="Makanan">
                 ${icon('utensils', 16)} Makanan
               </button>
@@ -401,6 +404,7 @@ export function renderMenu(container) {
             const button = event.target.closest('[data-cat]');
             if (!button) return;
             selectedCategory = button.dataset.cat;
+            seg.dataset.index = selectedCategory === 'Minuman' ? '1' : '0';
             seg.querySelectorAll('.seg-btn').forEach((btn) => {
               btn.classList.toggle('active', btn.dataset.cat === selectedCategory);
             });

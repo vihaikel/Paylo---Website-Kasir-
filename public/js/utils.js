@@ -30,6 +30,9 @@ const ICONS = {
   box: '<path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/>',
   image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
   upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
+  arrowUp: '<path d="M12 19V5M5 12l7-7 7 7"/>',
+  arrowDown: '<path d="M12 5v14M19 12l-7 7-7-7"/>',
 };
 
 export function icon(name, size = 20, className = '') {
@@ -115,6 +118,41 @@ export function formatMonthLong(monthString) {
   const [year, month] = String(monthString).split('-').map(Number);
   const date = new Date(year, month - 1, 1);
   return new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric' }).format(date);
+}
+
+/** Geser tanggal lokal "YYYY-MM-DD" sebanyak `amount` hari. */
+export function addDays(dateString, amount) {
+  const date = parseLocalDate(dateString);
+  date.setDate(date.getDate() + amount);
+  return localDateString(date);
+}
+
+/** Hari Senin pada minggu yang memuat tanggal tersebut (minggu = Senin–Minggu). */
+export function mondayOf(dateString) {
+  const date = parseLocalDate(dateString);
+  const offset = (date.getDay() + 6) % 7;
+  date.setDate(date.getDate() - offset);
+  return localDateString(date);
+}
+
+/** "2026-12-28" -> "Sen" */
+export function formatWeekdayShort(dateString) {
+  return new Intl.DateTimeFormat('id-ID', { weekday: 'short' }).format(parseLocalDate(dateString));
+}
+
+function dayMonthShort(dateString) {
+  return new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short' }).format(parseLocalDate(dateString));
+}
+
+/** "2026-12-28", "2027-01-03" -> "28 Des – 3 Jan 2027" */
+export function formatWeekRange(startString, endString) {
+  const start = parseLocalDate(startString);
+  const end = parseLocalDate(endString);
+  const sameMonth = start.getMonth() === end.getMonth() && start.getFullYear() === end.getFullYear();
+  const startLabel = sameMonth
+    ? new Intl.DateTimeFormat('id-ID', { day: 'numeric' }).format(start)
+    : dayMonthShort(startString);
+  return `${startLabel} – ${dayMonthShort(endString)} ${end.getFullYear()}`;
 }
 
 /** "2026-12-30T14:05:00" -> { date: "30 Des 2026", time: "14.05" } */

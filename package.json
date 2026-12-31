@@ -1,7 +1,7 @@
 {
   "name": "paylo-kasir",
   "version": "1.0.0",
-  "description": "paylo — website kasir tanpa login dengan menu, pembayaran, dan laporan keuangan bulanan.",
+  "description": "paylo — website kasir tanpa login dengan kelola menu, pembayaran, struk, serta laporan keuangan mingguan & bulanan (unduh PDF).",
   "type": "module",
   "main": "src/server.js",
   "scripts": {
@@ -12,12 +12,15 @@
     "kasir",
     "pos",
     "express",
-    "postgresql"
+    "postgresql",
+    "laporan-keuangan",
+    "pdf"
   ],
   "license": "MIT",
   "dependencies": {
     "dotenv": "^17.2.3",
     "express": "^5.1.0",
+    "pdfkit": "^0.21.0",
     "pg": "^8.16.3"
   }
 }

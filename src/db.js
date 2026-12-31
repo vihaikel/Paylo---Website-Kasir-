@@ -33,8 +33,11 @@ CREATE TABLE IF NOT EXISTS transactions (
   total INTEGER NOT NULL CHECK (total >= 0),
   cash_received INTEGER,
   change INTEGER,
-  item_count INTEGER NOT NULL DEFAULT 0
+  item_count INTEGER NOT NULL DEFAULT 0,
+  request_id VARCHAR(64)
 );
+
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS request_id VARCHAR(64);
 
 CREATE TABLE IF NOT EXISTS transaction_items (
   id SERIAL PRIMARY KEY,
@@ -48,6 +51,7 @@ CREATE TABLE IF NOT EXISTS transaction_items (
 );
 
 CREATE INDEX IF NOT EXISTS idx_transactions_created_at ON transactions (created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_request_id ON transactions (request_id) WHERE request_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_transaction_items_transaction_id ON transaction_items (transaction_id);
 `;
 
