@@ -25,6 +25,7 @@ export function renderKasir(container) {
     payment: 'Tunai',
     cashDigits: '',
     submitting: false,
+    requestId: null,
   };
 
   const today = localDateString();
@@ -68,9 +69,9 @@ export function renderKasir(container) {
   function renderError(message) {
     container.innerHTML = `
       <div class="page-head">
-        <div>
-          <p class="eyebrow">Kasir</p>
-          <h1>Pilih menu, bayar, selesai.</h1>
+        <div class="page-title">
+          <p class="kicker">Kasir</p>
+          <h1>Pilih menu, <span class="hl">bayar, selesai.</span></h1>
         </div>
       </div>
       <div class="card">
@@ -105,6 +106,16 @@ export function renderKasir(container) {
 
   function cashValue() {
     return state.cashDigits ? Number(state.cashDigits) : 0;
+  }
+
+  function newRequestId() {
+    if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+    return `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  }
+
+  /** Perubahan isi pesanan/metode membuat ID permintaan baru agar tidak tertukar. */
+  function resetRequestId() {
+    state.requestId = null;
   }
 
   function todayChipsHTML() {
@@ -151,9 +162,9 @@ export function renderKasir(container) {
   function renderShell() {
     container.innerHTML = `
       <div class="page-head">
-        <div>
-          <p class="eyebrow">Kasir</p>
-          <h1>Pilih menu, bayar, selesai.</h1>
+        <div class="page-title">
+          <p class="kicker">Kasir</p>
+          <h1>Pilih menu, <span class="hl">bayar, selesai.</span></h1>
           <p class="page-sub">${formatDateLong(today)}</p>
         </div>
         <div class="today-chips" id="today-chips">${todayChipsHTML()}</div>
@@ -449,6 +460,8 @@ export function renderKasir(container) {
     setText('#cart-total', rupiah(total));
     setText('#fab-total', rupiah(total));
 
+    container.querySelector('#cart-panel')?.classList.toggle('is-empty', count === 0);
+
     const clearButton = container.querySelector('#cart-clear');
     if (clearButton) clearButton.hidden = count === 0;
 
@@ -523,6 +536,7 @@ export function renderKasir(container) {
   function addToCart(id) {
     const menu = findMenu(id);
     if (!menu || !menu.is_available) return;
+    resetRequestId();
     state.cart.set(id, (state.cart.get(id) || 0) + 1);
     syncCard(id);
     renderCartItems();
@@ -531,6 +545,7 @@ export function renderKasir(container) {
 
   function decrement(id) {
     const current = state.cart.get(id) || 0;
+    resetRequestId();
     if (current <= 1) state.cart.delete(id);
     else state.cart.set(id, current - 1);
     syncCard(id);
@@ -541,6 +556,7 @@ export function renderKasir(container) {
   function increment(id) {
     const menu = findMenu(id);
     if (!menu || !menu.is_available) return;
+    resetRequestId();
     state.cart.set(id, (state.cart.get(id) || 0) + 1);
     syncCard(id);
     renderCartItems();
@@ -548,6 +564,7 @@ export function renderKasir(container) {
   }
 
   function removeItem(id) {
+    resetRequestId();
     state.cart.delete(id);
     syncCard(id);
     renderCartItems();
@@ -556,6 +573,7 @@ export function renderKasir(container) {
 
   function clearCart() {
     if (state.cart.size === 0) return;
+    resetRequestId();
     state.cart.clear();
     state.cashDigits = '';
     syncAllCards();
@@ -596,6 +614,9 @@ export function renderKasir(container) {
     };
     if (state.payment === 'Tunai') payload.cash_received = cash;
 
+    if (!state.requestId) state.requestId = newRequestId();
+    payload.request_id = state.requestId;
+
     state.submitting = true;
     updateCartUI();
 
@@ -604,6 +625,7 @@ export function renderKasir(container) {
       if (destroyed) return;
 
       state.submitting = false;
+      state.requestId = null;
       state.cart.clear();
       state.cashDigits = '';
       closeSheet();
@@ -675,6 +697,7 @@ export function renderKasir(container) {
       const button = event.target.closest('[data-method]');
       if (!button) return;
       state.payment = button.dataset.method;
+      resetRequestId();
       updateCartUI();
     });
 
@@ -682,6 +705,7 @@ export function renderKasir(container) {
     cashInput?.addEventListener('input', () => {
       const digits = cashInput.value.replace(/\D/g, '').slice(0, 12).replace(/^0+(?=\d)/, '');
       state.cashDigits = digits;
+      resetRequestId();
       cashInput.value = formatThousands(digits);
       updateCartUI();
     });
@@ -691,6 +715,7 @@ export function renderKasir(container) {
       const chip = event.target.closest('[data-cash]');
       if (!chip) return;
       state.cashDigits = chip.dataset.cash;
+      resetRequestId();
       updateCartUI();
     });
 

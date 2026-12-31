@@ -12,14 +12,14 @@ export function renderRiwayat(container) {
 
   container.innerHTML = `
     <div class="page-head">
-      <div>
-        <p class="eyebrow">Riwayat</p>
-        <h1>Riwayat Transaksi</h1>
+      <div class="page-title">
+        <p class="kicker">Riwayat</p>
+        <h1>Riwayat <span class="hl">Transaksi</span></h1>
         <p class="page-sub">Lihat semua transaksi per hari dan cetak ulang struknya.</p>
       </div>
-      <div class="date-picker">
+      <div class="page-actions date-picker">
         <input type="date" id="history-date" value="${date}" max="${today}" aria-label="Pilih tanggal transaksi" />
-        <button class="btn btn-ghost" id="today-btn" type="button">${icon('calendar', 16)} Hari Ini</button>
+        <button class="btn btn-secondary" id="today-btn" type="button">${icon('calendar', 16)} Hari Ini</button>
       </div>
     </div>
     <div class="summary-chips" id="history-summary"></div>

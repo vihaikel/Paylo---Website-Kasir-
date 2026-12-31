@@ -54,4 +54,10 @@ export const api = {
   getMonthlyReport(month) {
     return request('GET', `/reports/monthly?month=${encodeURIComponent(month)}`);
   },
+  getWeeklyReport(date) {
+    return request('GET', `/reports/weekly?date=${encodeURIComponent(date)}`);
+  },
+  monthlyReportPdfUrl(month) {
+    return `/api/reports/monthly/pdf?month=${encodeURIComponent(month)}`;
+  },
 };
